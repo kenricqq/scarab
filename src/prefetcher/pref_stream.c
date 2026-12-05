@@ -26,8 +26,6 @@
  * Description  : Stream Prefetcher
  ***************************************************************************************/
 
-#include "prefetcher//pref_stream.h"
-
 #include "globals/assert.h"
 #include "globals/global_defs.h"
 #include "globals/global_types.h"
@@ -48,6 +46,7 @@
 #include "libs/hash_lib.h"
 #include "libs/list_lib.h"
 #include "memory/memory.h"
+#include "prefetcher//pref_stream.h"
 #include "prefetcher/l2l1pref.h"
 #include "prefetcher/pref_common.h"
 
@@ -594,17 +593,48 @@ void pref_stream_per_core_done(uns proc_id) {
 }
 
 void pref_stream_throttle_fb(Pref_Stream* pref_stream, uns8 proc_id) {
-  if (PREF_DHAL) {  // on pref_dhal, we update the dyn_degree based on sent pref
+  if (PREF_DHAL) {
     pref_stream->distance = pref_stream->hwp_info->dyn_degree_core[proc_id];
-  } else {
-    pref_get_degfb(proc_id, pref_stream->hwp_info->id);
-    ASSERTM(0,
-            pref_stream->hwp_info->dyn_degree_core[proc_id] >= 0 &&
-                pref_stream->hwp_info->dyn_degree_core[proc_id] <= PREF_MAX_DEGFB,
-            "Degree: %i\n", pref_stream->hwp_info->dyn_degree_core[proc_id]);
-    pref_stream->distance = pref_stream->pref_degree_vals[pref_stream->hwp_info->dyn_degree_core[proc_id]];
-    pref_stream->num_tosend = pref_stream->num_tosend_vals[pref_stream->hwp_info->dyn_degree_core[proc_id]];
+    return;
   }
+
+  /* Adapt lookahead and burst independently using existing smoothed and
+     current counters, including workloads with few LLC evictions. */
+  HWP_Info* info = pref_stream->hwp_info;
+  Counter useful = info->useful_core[proc_id] + info->curr_useful_core[proc_id];
+  Counter unused = info->unused_core[proc_id] + info->curr_unused_core[proc_id];
+  Counter late = info->late_core[proc_id] + info->curr_late_core[proc_id];
+  if (useful + unused < 128)
+    return;
+
+  float accuracy = (float)useful / (float)(useful + unused);
+  float lateness = useful ? (float)late / (float)useful : 0.0f;
+  /* Fast admission for timely streams and moderately accurate late streams. */
+  pref_stream->train_num =
+      ((accuracy < PREF_ACC_THRESH_2 && (lateness < 0.01f || (accuracy < 0.12f && lateness < 0.1f))) ||
+       (accuracy > 0.15f && accuracy < PREF_ACC_THRESH_1 && lateness > PREF_TIMELY_THRESH_2))
+          ? 1
+          : STREAM_TRAIN_NUM;
+  uns burst = STREAM_PREFETCH_N;
+  /* Reduce pressure from inaccurate streams that also arrive late. */
+  if (accuracy < 0.15f && lateness > 0.1f)
+    burst = MIN2(burst, 4);
+  /* Empirical accuracy bands cap the request rate for very late streams. */
+  if (lateness > PREF_TIMELY_THRESH_2 &&
+      (accuracy < PREF_ACC_THRESH_2 || (accuracy > PREF_ACC_THRESH_1 && accuracy < 0.9f)))
+    burst = MIN2(burst, 2);
+  uns distance = STREAM_LENGTH;
+  /* Very late but accurate streams can be delivery-limited: increasing
+     lookahead then adds pressure without hiding latency. Keep their baseline
+     window; expand only the moderate-lateness region. */
+  if (lateness > PREF_TIMELY_THRESH && !(accuracy > PREF_ACC_THRESH_1 && lateness > PREF_TIMELY_THRESH_2)) {
+    distance *= 2;
+    if (lateness > 2 * PREF_TIMELY_THRESH && accuracy > PREF_ACC_THRESH_1)
+      distance *= 2;
+  }
+
+  pref_stream->distance = distance;
+  pref_stream->num_tosend = burst;
 }
 
 /* TRUE when any stream instance exists (used by memory.c to gate the

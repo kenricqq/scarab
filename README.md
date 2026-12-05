@@ -87,6 +87,33 @@ Please see the [LICENSE](LICENSE) for more information.
 7. [Simulating dynamorio memtraces](docs/memtrace.md)
 8. Solutions to common Scarab problems.
 
+## Reproduce the CSE220 Lab 4C results
+
+[lab4exp.json](lab4exp.json) runs stock Golden Cove (`63fc7eb`) and the adaptive
+prefetcher at the checked-out commit on the same 59 SPEC CPU2017 Top3 SimPoints.
+Each run warms up for 50 million instructions and measures 10 million.
+
+Use the course Scarab-infra checkout (`a32ac79`) and the SPEC2017 `rate_int_v2`
+Top3 memtraces. Run `git submodule update --init --recursive` in this checkout.
+From the Scarab-infra directory, set the paths and run the experiment.
+`sci --sim` builds both revisions on demand.
+
+```sh
+scarab_dir=/absolute/path/to/this/scarab
+trace_dir=/absolute/path/to/traces
+run_dir=/absolute/path/to/run-directory
+mkdir -p "$run_dir"
+jq --arg scarab "$scarab_dir" --arg traces "$trace_dir" --arg root "$run_dir" \
+  '.scarab_path = $scarab | .traces_dir = $traces | .root_dir = $root | .application_dir = $root' \
+  "$scarab_dir/lab4exp.json" > json/lab4exp.json
+./sci --sim lab4exp
+./sci --collect-stats lab4exp
+```
+
+Weight the periodic instruction, cycle, and cache event counts by SimPoint within
+each workload before dividing. The report compares IPC as instructions divided by
+cycles and takes the geometric mean of the 20 per-workload IPC ratios.
+
 ## Contributing to Scarab
 
 Found a bug? [File a bug report.](https://github.com/hpsresearchgroup/scarab/issues/new/choose)
